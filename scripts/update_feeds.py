@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 import urllib.request
+from urllib.error import HTTPError
 import time
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -19,6 +20,8 @@ TIMEOUT = 30
 
 FIRECRAWL_API_KEY = os.environ.get("FIRECRAWL_API_KEY", "")
 FIRECRAWL_API_URL = "https://api.firecrawl.dev/v2/scrape"
+FIRECRAWL_MAX_RETRIES = 3
+FIRECRAWL_RETRY_DELAY = 2
 
 NBA_TEAMS = {
     "atlanta-hawks": {"abbrev": "atl", "name": "Atlanta Hawks"},
@@ -107,29 +110,49 @@ def fetch_url_firecrawl(url, timeout=TIMEOUT):
         "onlyMainContent": False,
     }
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        FIRECRAWL_API_URL,
-        data=data,
-        headers={
-            "Authorization": f"Bearer {FIRECRAWL_API_KEY}",
-            "Content-Type": "application/json",
-            "User-Agent": HEADERS["User-Agent"],
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-    except Exception as e:
-        print(f"  Error fetching via Firecrawl {url}: {e}")
-        return None
-    try:
-        result = json.loads(body)
-    except json.JSONDecodeError:
-        return None
-    if not result.get("success"):
-        print(f"  Firecrawl error for {url}: {result.get('error', 'unknown error')}")
-        return None
-    return result.get("data", {}).get("html", "") or None
+    attempt = 0
+    while attempt <= FIRECRAWL_MAX_RETRIES:
+        req = urllib.request.Request(
+            FIRECRAWL_API_URL,
+            data=data,
+            headers={
+                "Authorization": f"Bearer {FIRECRAWL_API_KEY}",
+                "Content-Type": "application/json",
+                "User-Agent": HEADERS["User-Agent"],
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+        except HTTPError as e:
+            if e.code == 429 and attempt < FIRECRAWL_MAX_RETRIES:
+                attempt += 1
+                wait = FIRECRAWL_RETRY_DELAY * (2 ** (attempt - 1))
+                print(f"  Firecrawl rate limited (429) for {url}, retry {attempt}/{FIRECRAWL_MAX_RETRIES} in {wait}s")
+                time.sleep(wait)
+                continue
+            print(f"  Error fetching via Firecrawl {url}: {e}")
+            return None
+        except Exception as e:
+            print(f"  Error fetching via Firecrawl {url}: {e}")
+            return None
+        try:
+            result = json.loads(body)
+        except json.JSONDecodeError:
+            return None
+        if not result.get("success"):
+            err = result.get("error", "unknown error")
+            if "429" in str(err) or "rate" in str(err).lower():
+                if attempt < FIRECRAWL_MAX_RETRIES:
+                    attempt += 1
+                    wait = FIRECRAWL_RETRY_DELAY * (2 ** (attempt - 1))
+                    print(f"  Firecrawl rate limited for {url}, retry {attempt}/{FIRECRAWL_MAX_RETRIES} in {wait}s")
+                    time.sleep(wait)
+                    continue
+            print(f"  Firecrawl error for {url}: {err}")
+            return None
+        return result.get("data", {}).get("html", "") or None
+    return None
 
 def fetch_news_sitemap():
     body = fetch_url("https://www.hoopshype.com/news-sitemap.xml")
