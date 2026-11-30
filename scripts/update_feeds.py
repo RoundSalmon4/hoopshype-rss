@@ -24,6 +24,8 @@ FIRECRAWL_MAX_RETRIES = 3
 FIRECRAWL_RETRY_DELAY = 6
 FIRECRAWL_REQUEST_INTERVAL = 6.5
 
+RUMOR_WINDOW_HOURS = 24
+
 NBA_TEAMS = {
     "atlanta-hawks": {"abbrev": "atl", "name": "Atlanta Hawks"},
     "boston-celtics": {"abbrev": "bos", "name": "Boston Celtics"},
@@ -164,7 +166,7 @@ def fetch_news_sitemap():
     S = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
     N = "{http://www.google.com/schemas/sitemap-news/0.9}"
     I = "{http://www.google.com/schemas/sitemap-image/1.1}"
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=48)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=RUMOR_WINDOW_HOURS)
     entries = []
     for url_elem in root.findall(f"{S}url"):
         loc_elem = url_elem.find(f"{S}loc")
@@ -355,7 +357,7 @@ def update_feeds():
 
     if entries:
         used_sitemap = True
-        print(f"  Found {len(entries)} rumor URLs in the last 48h from sitemap")
+        print(f"  Found {len(entries)} rumor URLs in the last {RUMOR_WINDOW_HOURS}h from sitemap")
         state = load_state()
         published = set(state.get("published", []))
         new_entries = [e for e in entries if extract_url_id(e["url"]) not in published]
