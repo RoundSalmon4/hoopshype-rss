@@ -21,6 +21,8 @@ jobs:
       - run: pip install requests
       - run: python scripts/update_feeds.py
         continue-on-error: true
+        env:
+          FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
       - run: |
           git config user.name "roundsalmon4"
           git config user.email "209016228+RoundSalmon4@users.noreply.github.com"
