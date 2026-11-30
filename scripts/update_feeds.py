@@ -21,7 +21,8 @@ TIMEOUT = 30
 FIRECRAWL_API_KEY = os.environ.get("FIRECRAWL_API_KEY", "")
 FIRECRAWL_API_URL = "https://api.firecrawl.dev/v2/scrape"
 FIRECRAWL_MAX_RETRIES = 3
-FIRECRAWL_RETRY_DELAY = 2
+FIRECRAWL_RETRY_DELAY = 6
+FIRECRAWL_REQUEST_INTERVAL = 6.5
 
 NBA_TEAMS = {
     "atlanta-hawks": {"abbrev": "atl", "name": "Atlanta Hawks"},
@@ -381,7 +382,7 @@ def update_feeds():
                 }
                 all_rumors.append(rumor)
                 print(f"OK ({len(teams)} teams)")
-                time.sleep(0.5)
+                time.sleep(FIRECRAWL_REQUEST_INTERVAL)
         else:
             print("  No new rumors to scrape.")
     else:
