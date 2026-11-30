@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 import urllib.request
+from urllib.error import HTTPError
 import time
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -19,6 +20,11 @@ TIMEOUT = 30
 
 FIRECRAWL_API_KEY = os.environ.get("FIRECRAWL_API_KEY", "")
 FIRECRAWL_API_URL = "https://api.firecrawl.dev/v2/scrape"
+FIRECRAWL_MAX_RETRIES = 3
+FIRECRAWL_RETRY_DELAY = 6
+FIRECRAWL_REQUEST_INTERVAL = 6.5
+
+RUMOR_WINDOW_HOURS = 24
 
 NBA_TEAMS = {
     "atlanta-hawks": {"abbrev": "atl", "name": "Atlanta Hawks"},
@@ -107,29 +113,49 @@ def fetch_url_firecrawl(url, timeout=TIMEOUT):
         "onlyMainContent": False,
     }
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        FIRECRAWL_API_URL,
-        data=data,
-        headers={
-            "Authorization": f"Bearer {FIRECRAWL_API_KEY}",
-            "Content-Type": "application/json",
-            "User-Agent": HEADERS["User-Agent"],
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-    except Exception as e:
-        print(f"  Error fetching via Firecrawl {url}: {e}")
-        return None
-    try:
-        result = json.loads(body)
-    except json.JSONDecodeError:
-        return None
-    if not result.get("success"):
-        print(f"  Firecrawl error for {url}: {result.get('error', 'unknown error')}")
-        return None
-    return result.get("data", {}).get("html", "") or None
+    attempt = 0
+    while attempt <= FIRECRAWL_MAX_RETRIES:
+        req = urllib.request.Request(
+            FIRECRAWL_API_URL,
+            data=data,
+            headers={
+                "Authorization": f"Bearer {FIRECRAWL_API_KEY}",
+                "Content-Type": "application/json",
+                "User-Agent": HEADERS["User-Agent"],
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+        except HTTPError as e:
+            if e.code == 429 and attempt < FIRECRAWL_MAX_RETRIES:
+                attempt += 1
+                wait = FIRECRAWL_RETRY_DELAY * (2 ** (attempt - 1))
+                print(f"  Firecrawl rate limited (429) for {url}, retry {attempt}/{FIRECRAWL_MAX_RETRIES} in {wait}s")
+                time.sleep(wait)
+                continue
+            print(f"  Error fetching via Firecrawl {url}: {e}")
+            return None
+        except Exception as e:
+            print(f"  Error fetching via Firecrawl {url}: {e}")
+            return None
+        try:
+            result = json.loads(body)
+        except json.JSONDecodeError:
+            return None
+        if not result.get("success"):
+            err = result.get("error", "unknown error")
+            if "429" in str(err) or "rate" in str(err).lower():
+                if attempt < FIRECRAWL_MAX_RETRIES:
+                    attempt += 1
+                    wait = FIRECRAWL_RETRY_DELAY * (2 ** (attempt - 1))
+                    print(f"  Firecrawl rate limited for {url}, retry {attempt}/{FIRECRAWL_MAX_RETRIES} in {wait}s")
+                    time.sleep(wait)
+                    continue
+            print(f"  Firecrawl error for {url}: {err}")
+            return None
+        return result.get("data", {}).get("html", "") or None
+    return None
 
 def fetch_news_sitemap():
     body = fetch_url("https://www.hoopshype.com/news-sitemap.xml")
@@ -140,7 +166,7 @@ def fetch_news_sitemap():
     S = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
     N = "{http://www.google.com/schemas/sitemap-news/0.9}"
     I = "{http://www.google.com/schemas/sitemap-image/1.1}"
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=48)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=RUMOR_WINDOW_HOURS)
     entries = []
     for url_elem in root.findall(f"{S}url"):
         loc_elem = url_elem.find(f"{S}loc")
@@ -331,7 +357,7 @@ def update_feeds():
 
     if entries:
         used_sitemap = True
-        print(f"  Found {len(entries)} rumor URLs in the last 48h from sitemap")
+        print(f"  Found {len(entries)} rumor URLs in the last {RUMOR_WINDOW_HOURS}h from sitemap")
         state = load_state()
         published = set(state.get("published", []))
         new_entries = [e for e in entries if extract_url_id(e["url"]) not in published]
@@ -358,7 +384,7 @@ def update_feeds():
                 }
                 all_rumors.append(rumor)
                 print(f"OK ({len(teams)} teams)")
-                time.sleep(0.5)
+                time.sleep(FIRECRAWL_REQUEST_INTERVAL)
         else:
             print("  No new rumors to scrape.")
     else:
