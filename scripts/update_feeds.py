@@ -1,3 +1,4 @@
+import os
 import re
 import json
 import xml.etree.ElementTree as ET
@@ -15,6 +16,9 @@ STATE_FILE = DATA_DIR / "state.json"
 
 HEADERS = {"User-Agent": "hoopshype-rss/1.0"}
 TIMEOUT = 30
+
+FIRECRAWL_API_KEY = os.environ.get("FIRECRAWL_API_KEY", "")
+FIRECRAWL_API_URL = "https://api.firecrawl.dev/v2/scrape"
 
 NBA_TEAMS = {
     "atlanta-hawks": {"abbrev": "atl", "name": "Atlanta Hawks"},
@@ -52,6 +56,16 @@ NBA_TEAMS = {
 TEAM_NAME_TO_ABBREV = {info["name"].lower(): info["abbrev"] for info in NBA_TEAMS.values()}
 
 def fetch_url(url, timeout=TIMEOUT):
+    # Try Firecrawl first if API key is configured (bypasses hoopshype 402 block)
+    firecrawl_html = fetch_url_firecrawl(url, timeout=timeout)
+    if firecrawl_html:
+        # Firecrawl wraps XML sitemaps in HTML; extract just the XML
+        if "news-sitemap.xml" in url or url.endswith(".xml"):
+            xml = extract_xml_from_html(firecrawl_html)
+            if xml:
+                return xml
+        return firecrawl_html
+    # Fallback to direct fetch
     req = urllib.request.Request(url, headers=HEADERS)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -67,6 +81,55 @@ def extract_build_id(html):
 def extract_url_id(url):
     m = re.search(r"/(\d+)/?$", url)
     return m.group(1) if m else url.strip("/").split("/")[-1]
+
+
+def extract_xml_from_html(html):
+    """Extract XML content from Firecrawl's HTML-wrapped response."""
+    start = html.find("<urlset")
+    if start == -1:
+        start = html.find("<?xml")
+    if start == -1:
+        return html
+    end_tag = "</urlset>" if html.find("<urlset") != -1 else "</sitemapindex>"
+    end = html.find(end_tag)
+    if end == -1:
+        return html[start:]
+    return html[start:end + len(end_tag)]
+
+
+def fetch_url_firecrawl(url, timeout=TIMEOUT):
+    """Fetch a URL via Firecrawl API, returning the HTML content."""
+    if not FIRECRAWL_API_KEY:
+        return None
+    payload = {
+        "url": url,
+        "formats": ["html"],
+        "onlyMainContent": False,
+    }
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        FIRECRAWL_API_URL,
+        data=data,
+        headers={
+            "Authorization": f"Bearer {FIRECRAWL_API_KEY}",
+            "Content-Type": "application/json",
+            "User-Agent": HEADERS["User-Agent"],
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+    except Exception as e:
+        print(f"  Error fetching via Firecrawl {url}: {e}")
+        return None
+    try:
+        result = json.loads(body)
+    except json.JSONDecodeError:
+        return None
+    if not result.get("success"):
+        print(f"  Firecrawl error for {url}: {result.get('error', 'unknown error')}")
+        return None
+    return result.get("data", {}).get("html", "") or None
 
 def fetch_news_sitemap():
     body = fetch_url("https://www.hoopshype.com/news-sitemap.xml")
